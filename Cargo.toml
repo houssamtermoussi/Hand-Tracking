@@ -1,0 +1,21 @@
+[package]
+name = "hand-tracking"
+version = "0.1.0"
+edition = "2024"
+description = "Suivi des mains en temps réel avec la webcam, en Rust"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+minifb = "0.29"
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
+v4l = "0.14"
+zune-jpeg = "0.4"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
