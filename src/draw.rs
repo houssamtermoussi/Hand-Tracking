@@ -61,7 +61,11 @@ fn draw_hand(frame: &mut Frame, hand: &Hand) {
         } else {
             FINGER_COLORS[((i - 1) / 4).min(4)]
         };
-        let radius = if matches!(i, 4 | 8 | 12 | 16 | 20) { 5 } else { 3 };
+        let radius = if matches!(i, 4 | 8 | 12 | 16 | 20) {
+            5
+        } else {
+            3
+        };
         circle(frame, *p, radius, color);
     }
 

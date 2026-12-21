@@ -11,16 +11,16 @@ mod tracker;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
-use clap::Parser;
-use image::{ImageBuffer, Rgb};
-use minifb::{Key, Window, WindowOptions};
 use crate::camera::Camera;
 use crate::draw::{draw_hands, draw_hud, to_minifb};
 use crate::frame::Frame;
 use crate::hands::HandLandmarker;
 use crate::palm::PalmDetector;
 use crate::tracker::Tracker;
+use anyhow::{Context, Result, bail};
+use clap::Parser;
+use image::{ImageBuffer, Rgb};
+use minifb::{Key, Window, WindowOptions};
 
 #[derive(Parser, Debug)]
 #[command(about = "Suit les mains devant la webcam et dessine le squelette")]
@@ -48,6 +48,14 @@ struct Args {
     /// Enregistrer le résultat (mode --image)
     #[arg(long)]
     output: Option<PathBuf>,
+
+    /// Lire la caméra sans ouvrir de fenêtre
+    #[arg(long)]
+    headless: bool,
+
+    /// Nombre d'images à traiter en mode --headless
+    #[arg(long, default_value_t = 30)]
+    frames: usize,
 }
 
 fn main() -> Result<()> {
@@ -65,12 +73,23 @@ fn main() -> Result<()> {
     )?;
     let hands = HandLandmarker::load(
         &env,
-        &args.models.join("handpose_estimation_mediapipe_2023feb.onnx"),
+        &args
+            .models
+            .join("handpose_estimation_mediapipe_2023feb.onnx"),
     )?;
     let mut tracker = Tracker::new(palm, hands, args.max_hands);
 
     if let Some(path) = args.image.as_ref() {
         return run_image(&mut tracker, path, args.output.as_deref(), !args.no_mirror);
+    }
+    if args.headless {
+        return run_headless(
+            &mut tracker,
+            args.camera,
+            !args.no_mirror,
+            args.frames,
+            args.output.as_deref(),
+        );
     }
     run_camera(&mut tracker, args.camera, !args.no_mirror)
 }
@@ -87,7 +106,12 @@ fn ensure_models(dir: &Path) -> Result<()> {
     );
 }
 
-fn run_image(tracker: &mut Tracker, path: &Path, output: Option<&Path>, mirror: bool) -> Result<()> {
+fn run_image(
+    tracker: &mut Tracker,
+    path: &Path,
+    output: Option<&Path>,
+    mirror: bool,
+) -> Result<()> {
     let mut frame = load_rgb(path)?;
     if mirror {
         frame.mirror_horizontal();
@@ -96,9 +120,18 @@ fn run_image(tracker: &mut Tracker, path: &Path, output: Option<&Path>, mirror: 
     let hands = tracker.process(&frame)?;
     let elapsed = t0.elapsed();
     draw_hands(&mut frame, &hands);
-    draw_hud(&mut frame, 1.0 / elapsed.as_secs_f32().max(1e-3), hands.len(), false);
+    draw_hud(
+        &mut frame,
+        1.0 / elapsed.as_secs_f32().max(1e-3),
+        hands.len(),
+        false,
+    );
 
-    println!("{} main(s) détectée(s) en {:.1} ms", hands.len(), elapsed.as_secs_f32() * 1000.0);
+    println!(
+        "{} main(s) détectée(s) en {:.1} ms",
+        hands.len(),
+        elapsed.as_secs_f32() * 1000.0
+    );
     for (i, hand) in hands.iter().enumerate() {
         println!(
             "  main {}: {}  score={:.2}  geste={}  index=({:.0},{:.0})",
@@ -116,6 +149,47 @@ fn run_image(tracker: &mut Tracker, path: &Path, output: Option<&Path>, mirror: 
         .unwrap_or_else(|| PathBuf::from("output.png"));
     save_rgb(&frame, &out)?;
     println!("Résultat enregistré dans {}", out.display());
+    Ok(())
+}
+
+fn run_headless(
+    tracker: &mut Tracker,
+    index: usize,
+    mirror: bool,
+    frames: usize,
+    output: Option<&Path>,
+) -> Result<()> {
+    let mut camera = Camera::open(index, 640, 480)?;
+    let mut last = Instant::now();
+    let mut detected = 0usize;
+    let mut frame = camera.next_frame()?;
+    for i in 0..frames.max(1) {
+        frame = camera.next_frame()?;
+        if mirror {
+            frame.mirror_horizontal();
+        }
+        let hands = tracker.process(&frame)?;
+        detected += hands.len();
+        let dt = last.elapsed().as_secs_f32().max(1e-3);
+        last = Instant::now();
+        println!(
+            "frame {:>3}  {:.1} fps  mains={}  luma={:.1}",
+            i + 1,
+            1.0 / dt,
+            hands.len(),
+            frame.mean_luma()
+        );
+        if i + 1 == frames.max(1) {
+            let dark = frame.mean_luma() < 20.0;
+            draw_hands(&mut frame, &hands);
+            draw_hud(&mut frame, 1.0 / dt, hands.len(), dark);
+        }
+    }
+    if let Some(path) = output {
+        save_rgb(&frame, path)?;
+        println!("Dernière image enregistrée dans {}", path.display());
+    }
+    println!("Total détections: {detected}");
     Ok(())
 }
 
@@ -151,7 +225,7 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
         last = now;
         fps = fps * 0.85 + (1.0 / dt) * 0.15;
 
-        let dark = frame.mean_luma() < 12.0;
+        let dark = frame.mean_luma() < 20.0;
         draw_hands(&mut frame, &hands);
         draw_hud(&mut frame, fps, hands.len(), dark);
         let buf = to_minifb(&frame);

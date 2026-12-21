@@ -11,6 +11,7 @@ const INPUT: usize = 224;
 #[derive(Clone, Debug)]
 pub struct Hand {
     pub landmarks: [(f32, f32, f32); 21],
+    #[allow(dead_code)]
     pub world: [(f32, f32, f32); 21],
     pub bbox: [f32; 4],
     pub handedness: f32,
@@ -79,11 +80,7 @@ impl HandLandmarker {
         }
 
         Ok(Some(postprocess(
-            &landmarks,
-            &world,
-            conf,
-            handedness,
-            &prep,
+            &landmarks, &world, conf, handedness, &prep,
         )))
     }
 }
@@ -116,7 +113,9 @@ fn preprocess(frame: &Frame, palm: &Palm) -> Option<Prep> {
     let p1 = palm_landmarks[0];
     let p2 = palm_landmarks[2];
     let mut radians = std::f32::consts::FRAC_PI_2 - (-(p2.1 - p1.1)).atan2(p2.0 - p1.0);
-    radians -= 2.0 * std::f32::consts::PI * ((radians + std::f32::consts::PI) / (2.0 * std::f32::consts::PI)).floor();
+    radians -= 2.0
+        * std::f32::consts::PI
+        * ((radians + std::f32::consts::PI) / (2.0 * std::f32::consts::PI)).floor();
     let angle = radians.to_degrees();
     let center = (
         (palm_bbox[0].0 + palm_bbox[1].0) * 0.5,
@@ -155,16 +154,17 @@ fn crop_and_pad(
     for_rotation: bool,
 ) -> Option<(Frame, [(f32, f32); 2], (f32, f32))> {
     let mut wh = (bbox[1].0 - bbox[0].0, bbox[1].1 - bbox[0].1);
-    let shift = if for_rotation { (0.0, 0.0) } else { (0.0, -0.4) };
+    let shift = if for_rotation {
+        (0.0, 0.0)
+    } else {
+        (0.0, -0.4)
+    };
     bbox[0].0 += shift.0 * wh.0;
     bbox[0].1 += shift.1 * wh.1;
     bbox[1].0 += shift.0 * wh.0;
     bbox[1].1 += shift.1 * wh.1;
 
-    let center = (
-        (bbox[0].0 + bbox[1].0) * 0.5,
-        (bbox[0].1 + bbox[1].1) * 0.5,
-    );
+    let center = ((bbox[0].0 + bbox[1].0) * 0.5, (bbox[0].1 + bbox[1].1) * 0.5);
     wh = (bbox[1].0 - bbox[0].0, bbox[1].1 - bbox[0].1);
     let enlarge = if for_rotation { 4.0 } else { 3.0 };
     let half = (wh.0 * enlarge * 0.5, wh.1 * enlarge * 0.5);
@@ -217,7 +217,6 @@ fn postprocess(
         prep.rotated_bbox[1].1 - prep.rotated_bbox[0].1,
     );
     let scale = (wh.0 / INPUT as f32).max(wh.1 / INPUT as f32);
-    let coord_rot = Affine::rotation((0.0, 0.0), prep.angle);
     let inv = prep.rotation.invert();
     let center = (
         (prep.rotated_bbox[0].0 + prep.rotated_bbox[1].0) * 0.5,
@@ -229,7 +228,8 @@ fn postprocess(
         let mut x = (landmarks_raw[i * 3] - INPUT as f32 / 2.0) * scale;
         let mut y = (landmarks_raw[i * 3 + 1] - INPUT as f32 / 2.0) * scale;
         let z = landmarks_raw[i * 3 + 2] * scale;
-        let rotated = coord_rot.apply(x, y);
+        // Même convention que NumPy : point @ getRotationMatrix2D(...)[:, :2]
+        let rotated = rotate_row(x, y, prep.angle);
         x = rotated.0 + original_center.0 + prep.pad_bias.0;
         y = rotated.1 + original_center.1 + prep.pad_bias.1;
         landmarks[i] = (x, y, z);
@@ -237,7 +237,7 @@ fn postprocess(
         let wx = world_raw[i * 3];
         let wy = world_raw[i * 3 + 1];
         let wz = world_raw[i * 3 + 2];
-        let wr = coord_rot.apply(wx, wy);
+        let wr = rotate_row(wx, wy, prep.angle);
         world[i] = (wr.0, wr.1, wz);
     }
 
@@ -269,4 +269,11 @@ fn postprocess(
         handedness,
         score: conf,
     }
+}
+
+fn rotate_row(x: f32, y: f32, angle_deg: f32) -> (f32, f32) {
+    let rad = angle_deg.to_radians();
+    let alpha = rad.cos();
+    let beta = rad.sin();
+    (alpha * x - beta * y, beta * x + alpha * y)
 }

@@ -3,4 +3,9 @@
 /assets/*.jpg
 /assets/*.png
 /output.png
-Cargo.lock
+/output-*.png
+/palm-input*.png
+/hand-crop*.png
+/ref-left.png
+/live-*.png
+/cam-now.png

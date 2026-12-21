@@ -93,7 +93,9 @@ impl Camera {
             .read(true)
             .write(true)
             .open(&path)
-            .with_context(|| format!("impossible d'ouvrir {path} — vérifie que la webcam est libre"))?;
+            .with_context(|| {
+                format!("impossible d'ouvrir {path} — vérifie que la webcam est libre")
+            })?;
 
         let mut fmt = set_format(&file, width, height, PIX_MJPG)
             .or_else(|_| set_format(&file, width, height, PIX_YUYV))?;

@@ -15,6 +15,12 @@ Programme qui lit la webcam, détecte jusqu'à deux mains et dessine les 21 arti
 cargo run --release
 ```
 
+Sans fenêtre :
+
+```bash
+cargo run --release -- --headless --frames 30 --output output.png
+```
+
 Place la main devant la caméra. La fenêtre s'ouvre en miroir, comme un selfie.
 
 | Touche | Action |
