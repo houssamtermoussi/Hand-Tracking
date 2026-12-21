@@ -101,11 +101,10 @@ pub fn crop(src: &Frame, x0: i32, y0: i32, x1: i32, y1: i32) -> Frame {
     let y1 = y1.clamp(0, src.height as i32);
     let w = (x1 - x0).max(0) as usize;
     let h = (y1 - y0).max(0) as usize;
-    let mut dst = Frame::blank(w.max(1), h.max(1));
     if w == 0 || h == 0 {
         return Frame::blank(1, 1);
     }
-    dst = Frame::blank(w, h);
+    let mut dst = Frame::blank(w, h);
     for y in 0..h {
         for x in 0..w {
             dst.set_pixel(x, y, src.pixel(x0 as usize + x, y0 as usize + y));
@@ -163,21 +162,6 @@ pub fn letterbox(src: &Frame, size: usize) -> (Frame, f32, f32, f32) {
         }
     }
     (canvas, scale, left as f32 / scale, top as f32 / scale)
-}
-
-pub fn to_nchw_f32(frame: &Frame) -> Vec<f32> {
-    let plane = frame.width * frame.height;
-    let mut out = vec![0.0f32; plane * 3];
-    for y in 0..frame.height {
-        for x in 0..frame.width {
-            let px = frame.pixel(x, y);
-            let i = y * frame.width + x;
-            out[i] = px[0] as f32 / 255.0;
-            out[plane + i] = px[1] as f32 / 255.0;
-            out[2 * plane + i] = px[2] as f32 / 255.0;
-        }
-    }
-    out
 }
 
 pub fn to_nhwc_f32(frame: &Frame) -> Vec<f32> {

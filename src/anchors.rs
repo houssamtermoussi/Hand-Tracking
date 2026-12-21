@@ -74,7 +74,7 @@ fn generate_ssd_anchors(
         let feat_w = ((input_w as f32) / stride as f32).ceil() as i32;
         for y in 0..feat_h {
             for x in 0..feat_w {
-                for anchor_id in 0..anchor_height.len() {
+                for _anchor_id in 0..anchor_height.len() {
                     let x_center = (x as f32 + offset_x) / feat_w as f32;
                     let y_center = (y as f32 + offset_y) / feat_h as f32;
                     let _ = fixed_anchor_size;

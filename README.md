@@ -1,0 +1,51 @@
+# Suivi des mains en Rust
+
+Programme qui lit la webcam, détecte jusqu'à deux mains et dessine les 21 articulations de chaque main en temps réel.
+
+## Prérequis
+
+- Rust (déjà présent si `cargo` fonctionne)
+- Une webcam (`/dev/video0`)
+- Un affichage graphique pour la fenêtre
+
+## Lancer
+
+```bash
+./scripts/download-models.sh
+cargo run --release
+```
+
+Place la main devant la caméra. La fenêtre s'ouvre en miroir, comme un selfie.
+
+| Touche | Action |
+| --- | --- |
+| `Q` ou `Échap` | Quitter |
+| `M` | Activer / couper le miroir |
+
+## Analyser une photo
+
+```bash
+cargo run --release -- --image photo.jpg --output output.png
+```
+
+## Options
+
+```text
+--camera 0          index de la webcam
+--max-hands 2       1 ou 2 mains
+--no-mirror         ne pas inverser l'image
+--models models     dossier des fichiers ONNX
+```
+
+## Fonctionnement
+
+1. La webcam fournit une image RGB.
+2. Un modèle MediaPipe trouve la paume.
+3. Un second modèle place 21 points sur la main.
+4. Tant que la main reste visible, le programme suit ces points d'une image à l'autre.
+
+Les modèles viennent d'OpenCV Zoo (conversion ONNX des modèles Google MediaPipe, licence Apache 2.0).
+
+## Si l'image est noire
+
+Certains PC portables ont un cache physique devant la webcam. Ouvre-le, puis relance le programme.

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use image::RgbImage;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -60,6 +61,8 @@ impl PalmDetector {
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .commit_from_file(path)
             .with_context(|| format!("chargement de {}", path.display()))?;
+        eprintln!("palm inputs: {:?}", session.inputs().iter().map(|i| (i.name(), format!("{:?}", i.dtype()))).collect::<Vec<_>>());
+        eprintln!("palm outputs: {:?}", session.outputs().iter().map(|o| (o.name(), format!("{:?}", o.dtype()))).collect::<Vec<_>>());
         Ok(Self {
             session,
             anchors: palm_anchors(),
@@ -70,6 +73,9 @@ impl PalmDetector {
 
     pub fn detect(&mut self, frame: &Frame) -> Result<Vec<Palm>> {
         let (canvas, _scale, pad_x, pad_y) = letterbox(frame, INPUT);
+        if let Some(img) = RgbImage::from_raw(canvas.width as u32, canvas.height as u32, canvas.rgb.clone()) {
+            let _ = img.save("palm-input.png");
+        }
         let input = to_nhwc_f32(&canvas);
         let tensor = Tensor::from_array(([1usize, INPUT, INPUT, 3], input))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -80,11 +86,12 @@ impl PalmDetector {
 
         let mut boxes = None;
         let mut scores = None;
-        for (_name, value) in outputs.iter() {
+        for (name, value) in outputs.iter() {
             let (shape, data) = value
                 .try_extract_tensor::<f32>()
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let dims: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
+            eprintln!("palm out {name} shape={dims:?} len={} min={:.4} max={:.4}", data.len(), data.iter().copied().fold(f32::INFINITY, f32::min), data.iter().copied().fold(f32::NEG_INFINITY, f32::max));
             if data.len() == 2016 * 18 {
                 boxes = Some(data.to_vec());
             } else if data.len() == 2016 {
@@ -100,6 +107,10 @@ impl PalmDetector {
         if boxes.len() < 2016 * 18 || scores.len() < 2016 {
             bail!("formes de sortie inattendues pour le détecteur de paume");
         }
+
+        let max_logit = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let max_sig = sigmoid(max_logit);
+        eprintln!("palm max logit={max_logit:.4} sigmoid={max_sig:.4} pad=({pad_x:.1},{pad_y:.1}) frame={}x{}", frame.width, frame.height);
 
         let scale = frame.width.max(frame.height) as f32;
         let mut palms = Vec::new();

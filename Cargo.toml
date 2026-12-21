@@ -9,9 +9,17 @@ license = "MIT"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+libc = "0.2"
 minifb = "0.29"
-ort = { version = "=2.0.0-rc.15", features = ["download-binaries"] }
-v4l = "0.14"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "ndarray",
+    "tracing",
+    "download-binaries",
+    "tls-rustls",
+    "copy-dylibs",
+    "api-31",
+] }
 zune-jpeg = "0.4"
 
 [profile.dev]

@@ -1,63 +1,239 @@
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::ptr;
+
 use anyhow::{Context, Result, bail};
-use v4l::buffer::Type;
-use v4l::io::traits::CaptureStream;
-use v4l::prelude::*;
-use v4l::video::Capture;
-use v4l::{Device, FourCC};
 
 use crate::frame::Frame;
 
+const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
+const V4L2_MEMORY_MMAP: u32 = 1;
+const V4L2_FIELD_ANY: u32 = 0;
+const PIX_MJPG: u32 = u32::from_le_bytes(*b"MJPG");
+const PIX_YUYV: u32 = u32::from_le_bytes(*b"YUYV");
+
+const VIDIOC_S_FMT: libc::c_ulong = 0xc0d05605;
+const VIDIOC_REQBUFS: libc::c_ulong = 0xc0145608;
+const VIDIOC_QUERYBUF: libc::c_ulong = 0xc0585609;
+const VIDIOC_QBUF: libc::c_ulong = 0xc058560f;
+const VIDIOC_DQBUF: libc::c_ulong = 0xc0585611;
+const VIDIOC_STREAMON: libc::c_ulong = 0x40045612;
+const VIDIOC_STREAMOFF: libc::c_ulong = 0x40045613;
+
+#[repr(C)]
+struct V4l2PixFormat {
+    width: u32,
+    height: u32,
+    pixelformat: u32,
+    field: u32,
+    bytesperline: u32,
+    sizeimage: u32,
+    colorspace: u32,
+    priv_: u32,
+    flags: u32,
+    enc: u32,
+    quantization: u32,
+    xfer_func: u32,
+}
+
+#[repr(C)]
+struct V4l2Format {
+    type_: u32,
+    _pad: u32,
+    pix: V4l2PixFormat,
+    _rest: [u8; 152],
+}
+
+#[repr(C)]
+struct V4l2RequestBuffers {
+    count: u32,
+    type_: u32,
+    memory: u32,
+    capabilities: u32,
+    flags: u32,
+}
+
+#[repr(C)]
+struct V4l2Buffer {
+    index: u32,
+    type_: u32,
+    bytesused: u32,
+    flags: u32,
+    field: u32,
+    _pad: u32,
+    timestamp: [u8; 16],
+    timecode: [u8; 16],
+    sequence: u32,
+    memory: u32,
+    offset: u32,
+    _pad_m: u32,
+    length: u32,
+    reserved2: u32,
+    request_fd: i32,
+    _pad_end: u32,
+}
+
+struct MappedBuffer {
+    ptr: *mut u8,
+    len: usize,
+}
+
 pub struct Camera {
-    stream: MmapStream<'static>,
-    fourcc: FourCC,
+    file: File,
+    buffers: Vec<MappedBuffer>,
+    pixfmt: u32,
     width: usize,
     height: usize,
-    // Keep the device alive for the mmap stream.
-    _device: Box<Device>,
 }
 
 impl Camera {
     pub fn open(index: usize, width: u32, height: u32) -> Result<Self> {
-        let device = Device::new(index).with_context(|| {
-            format!("impossible d'ouvrir /dev/video{index} — vérifie que la webcam est libre")
-        })?;
-        let mut fmt = device.format().context("lecture du format caméra")?;
-        fmt.width = width;
-        fmt.height = height;
-        fmt.fourcc = FourCC::new(b"MJPG");
-        let mut fmt = device.set_format(&fmt).context("réglage MJPEG 640x480")?;
-        if fmt.fourcc != FourCC::new(b"MJPG") {
-            fmt.fourcc = FourCC::new(b"YUYV");
-            fmt = device
-                .set_format(&fmt)
-                .context("réglage YUYV de la caméra")?;
+        let path = format!("/dev/video{index}");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("impossible d'ouvrir {path} — vérifie que la webcam est libre"))?;
+
+        let mut fmt = set_format(&file, width, height, PIX_MJPG)
+            .or_else(|_| set_format(&file, width, height, PIX_YUYV))?;
+        if fmt.pix.pixelformat != PIX_MJPG && fmt.pix.pixelformat != PIX_YUYV {
+            fmt = set_format(&file, width, height, PIX_YUYV)?;
         }
 
-        let device = Box::new(device);
-        // SAFETY: the stream borrows the device, which we keep alive in the same struct
-        // and never move out independently of the stream.
-        let device_ref: &'static Device = unsafe { &*(&*device as *const Device) };
-        let stream = MmapStream::with_buffers(device_ref, Type::VideoCapture, 4)
-            .context("création du flux mmap V4L2")?;
+        let mut req = V4l2RequestBuffers {
+            count: 4,
+            type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
+            memory: V4L2_MEMORY_MMAP,
+            capabilities: 0,
+            flags: 0,
+        };
+        ioctl(&file, VIDIOC_REQBUFS, &mut req).context("VIDIOC_REQBUFS")?;
+        if req.count < 2 {
+            bail!("la caméra n'a pas assez de buffers mmap");
+        }
+
+        let mut buffers = Vec::new();
+        for i in 0..req.count {
+            let mut buf = empty_buffer(i);
+            ioctl(&file, VIDIOC_QUERYBUF, &mut buf).context("VIDIOC_QUERYBUF")?;
+            let ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    buf.length as usize,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    buf.offset as libc::off_t,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                bail!("mmap du buffer caméra a échoué");
+            }
+            buffers.push(MappedBuffer {
+                ptr: ptr as *mut u8,
+                len: buf.length as usize,
+            });
+            ioctl(&file, VIDIOC_QBUF, &mut buf).context("VIDIOC_QBUF")?;
+        }
+
+        let mut typ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        ioctl(&file, VIDIOC_STREAMON, &mut typ).context("VIDIOC_STREAMON")?;
 
         Ok(Self {
-            stream,
-            fourcc: fmt.fourcc,
-            width: fmt.width as usize,
-            height: fmt.height as usize,
-            _device: device,
+            file,
+            buffers,
+            pixfmt: fmt.pix.pixelformat,
+            width: fmt.pix.width as usize,
+            height: fmt.pix.height as usize,
         })
     }
 
     pub fn next_frame(&mut self) -> Result<Frame> {
-        let (buf, _) = self.stream.next().context("lecture d'une image caméra")?;
-        if self.fourcc == FourCC::new(b"MJPG") {
-            decode_mjpeg(buf)
-        } else if self.fourcc == FourCC::new(b"YUYV") {
-            decode_yuyv(buf, self.width, self.height)
-        } else {
-            bail!("format caméra non géré: {}", self.fourcc)
+        let mut buf = empty_buffer(0);
+        loop {
+            match ioctl(&self.file, VIDIOC_DQBUF, &mut buf) {
+                Ok(()) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err).context("VIDIOC_DQBUF"),
+            }
         }
+        let mapped = &self.buffers[buf.index as usize];
+        let used = (buf.bytesused as usize).min(mapped.len);
+        let bytes = unsafe { std::slice::from_raw_parts(mapped.ptr, used) };
+        let frame = if self.pixfmt == PIX_MJPG {
+            decode_mjpeg(bytes)
+        } else {
+            decode_yuyv(bytes, self.width, self.height)
+        };
+        ioctl(&self.file, VIDIOC_QBUF, &mut buf).context("VIDIOC_QBUF")?;
+        frame
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        let mut typ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        let _ = ioctl(&self.file, VIDIOC_STREAMOFF, &mut typ);
+        for buf in &self.buffers {
+            unsafe {
+                libc::munmap(buf.ptr as *mut libc::c_void, buf.len);
+            }
+        }
+    }
+}
+
+fn set_format(file: &File, width: u32, height: u32, pixfmt: u32) -> Result<V4l2Format> {
+    let mut fmt = V4l2Format {
+        type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
+        _pad: 0,
+        pix: V4l2PixFormat {
+            width,
+            height,
+            pixelformat: pixfmt,
+            field: V4L2_FIELD_ANY,
+            bytesperline: 0,
+            sizeimage: 0,
+            colorspace: 0,
+            priv_: 0,
+            flags: 0,
+            enc: 0,
+            quantization: 0,
+            xfer_func: 0,
+        },
+        _rest: [0; 152],
+    };
+    ioctl(file, VIDIOC_S_FMT, &mut fmt).context("VIDIOC_S_FMT")?;
+    Ok(fmt)
+}
+
+fn empty_buffer(index: u32) -> V4l2Buffer {
+    V4l2Buffer {
+        index,
+        type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
+        bytesused: 0,
+        flags: 0,
+        field: 0,
+        _pad: 0,
+        timestamp: [0; 16],
+        timecode: [0; 16],
+        sequence: 0,
+        memory: V4L2_MEMORY_MMAP,
+        offset: 0,
+        _pad_m: 0,
+        length: 0,
+        reserved2: 0,
+        request_fd: 0,
+        _pad_end: 0,
+    }
+}
+
+fn ioctl<T>(file: &File, request: libc::c_ulong, arg: &mut T) -> std::io::Result<()> {
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), request, arg as *mut T) };
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -112,3 +288,10 @@ fn write_yuv(rgb: &mut [u8], pixel: usize, y: f32, u: f32, v: f32) {
     rgb[i + 1] = g;
     rgb[i + 2] = b;
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<V4l2Format>() == 208);
+    assert!(std::mem::size_of::<V4l2Buffer>() == 88);
+    assert!(std::mem::size_of::<V4l2RequestBuffers>() == 20);
+    assert!(std::mem::size_of::<V4l2PixFormat>() == 48);
+};
