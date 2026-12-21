@@ -2,7 +2,7 @@
 
 ![Icône de l'application](assets/icons/hand-tracking.png)
 
-Programme qui lit la webcam, détecte jusqu'à deux mains, dessine les 21 articulations et affiche le nombre de doigts levés.
+Programme qui lit la webcam, détecte jusqu'à deux mains, dessine les 21 articulations et affiche le nombre de doigts levés. Avec le geste Spider-Man, un masque se colle sur le visage et suit la tête.
 
 ## Prérequis
 
@@ -34,7 +34,7 @@ hand --headless --frames 30 --output output.png
 
 Place la main devant la caméra et lève des doigts. Le grand chiffre en bas indique le nombre que tu montres. Avec deux mains, les doigts s'additionnent. La fenêtre s'ouvre en miroir, comme un selfie.
 
-Fais le geste Spider-Man (index et auriculaire levés, majeur et annulaire pliés) : le masque se colle sur ton visage et suit ta tête.
+Fais le geste Spider-Man (index et auriculaire levés, majeur et annulaire pliés) en gardant le visage visible : le masque se colle sur ta tête, s'aligne sur tes yeux et tourne avec toi. Tes yeux restent visibles à travers les trous du masque. Si la barre du haut affiche « montre ton visage », recule un peu pour que le visage entre bien dans le cadre.
 
 | Touche | Action |
 | --- | --- |
@@ -64,7 +64,7 @@ hand --image photo.jpg --output output.png
 4. Tant que la main reste visible, le programme suit ces points d'une image à l'autre.
 5. Chaque doigt levé est compté, puis le total s'affiche à l'écran.
 6. Un modèle YuNet trouve le visage et les yeux.
-7. Si une main fait le geste Spider-Man, le masque se cale sur les yeux et suit la tête.
+7. Si une main fait le geste Spider-Man, le masque se cale sur les yeux, suit la tête et laisse voir les yeux à travers les trous.
 
 Les modèles de mains viennent d'OpenCV Zoo (conversion ONNX des modèles Google MediaPipe, licence Apache 2.0). YuNet vient aussi d'OpenCV Zoo (licence MIT).
 
