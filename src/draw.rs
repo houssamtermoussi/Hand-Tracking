@@ -1,3 +1,4 @@
+use crate::face::Face;
 use crate::frame::Frame;
 use crate::gesture::{classify, count_fingers};
 use crate::hands::Hand;
@@ -6,7 +7,11 @@ pub struct Overlay {
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
+    pub left_eye: (f32, f32),
+    pub right_eye: (f32, f32),
 }
+
+const MASK_SCALE: f32 = 1.28;
 
 const CONNECTIONS: [(usize, usize); 21] = [
     (0, 1),
@@ -86,7 +91,15 @@ fn draw_hand(frame: &mut Frame, hand: &Hand) {
     text(frame, x, y, &label, [255, 255, 255]);
 }
 
-pub fn draw_hud(frame: &mut Frame, fps: f32, hands: usize, dark: bool, count: Option<u8>) {
+pub fn draw_hud(
+    frame: &mut Frame,
+    fps: f32,
+    hands: usize,
+    dark: bool,
+    count: Option<u8>,
+    face: bool,
+    spider: bool,
+) {
     fill_rect(frame, 0, 0, frame.width as i32, 28, [12, 14, 18]);
     let status = match (hands, count) {
         (0, _) => "montre tes doigts a la camera".to_string(),
@@ -95,11 +108,18 @@ pub fn draw_hud(frame: &mut Frame, fps: f32, hands: usize, dark: bool, count: Op
         (1, None) => "1 main suivie".to_string(),
         (n, None) => format!("{n} mains suivies"),
     };
+    let extra = if spider && !face {
+        "   montre ton visage"
+    } else if spider {
+        "   masque"
+    } else {
+        ""
+    };
     text(
         frame,
         8,
         8,
-        &format!("suivi des mains   {fps:4.1} fps   {status}"),
+        &format!("suivi des mains   {fps:4.1} fps   {status}{extra}"),
         [230, 236, 240],
     );
     if let Some(n) = count {
@@ -136,48 +156,234 @@ pub fn draw_count(frame: &mut Frame, count: u8) {
     }
 }
 
-pub fn draw_overlay(frame: &mut Frame, overlay: &Overlay) {
+pub fn prepare_face_mask(overlay: &mut Overlay) {
     if overlay.width == 0 || overlay.height == 0 {
         return;
     }
-    let dest_h = ((frame.height as i32) * 48 / 100).clamp(140, 260);
-    let dest_w = (dest_h * overlay.width as i32 / overlay.height as i32).max(1);
-    let x0 = (frame.width as i32 - dest_w - 14).max(4);
-    let y0 = ((frame.height as i32 - dest_h) / 2).max(36);
+    let (left, right) = find_eye_holes(overlay);
+    overlay.left_eye = left.center;
+    overlay.right_eye = right.center;
+    punch_component(overlay, &left.pixels);
+    punch_component(overlay, &right.pixels);
+}
 
-    for y in 0..dest_h {
-        let src_y = (y as usize * overlay.height / dest_h as usize).min(overlay.height - 1);
-        for x in 0..dest_w {
-            let src_x = (x as usize * overlay.width / dest_w as usize).min(overlay.width - 1);
-            let i = (src_y * overlay.width + src_x) * 4;
-            let alpha = overlay.rgba[i + 3] as u16;
-            if alpha == 0 {
+pub fn draw_mask_on_face(frame: &mut Frame, overlay: &Overlay, face: &Face) {
+    if overlay.width < 2 || overlay.height < 2 {
+        return;
+    }
+    let (face_left, face_right) = face.image_eyes();
+    let overlay_dx = overlay.right_eye.0 - overlay.left_eye.0;
+    let overlay_dy = overlay.right_eye.1 - overlay.left_eye.1;
+    let face_dx = face_right.0 - face_left.0;
+    let face_dy = face_right.1 - face_left.1;
+    let overlay_span = overlay_dx.hypot(overlay_dy);
+    let face_span = face_dx.hypot(face_dy);
+    if overlay_span < 1.0 || face_span < 8.0 {
+        return;
+    }
+
+    let scale = (face_span / overlay_span) * MASK_SCALE;
+    let angle = face_dy.atan2(face_dx) - overlay_dy.atan2(overlay_dx);
+    let cos = angle.cos();
+    let sin = angle.sin();
+
+    let map = |x: f32, y: f32| {
+        let vx = (x - overlay.left_eye.0) * scale;
+        let vy = (y - overlay.left_eye.1) * scale;
+        (
+            face_left.0 + cos * vx - sin * vy,
+            face_left.1 + sin * vx + cos * vy,
+        )
+    };
+    let corners = [
+        map(0.0, 0.0),
+        map(overlay.width as f32 - 1.0, 0.0),
+        map(0.0, overlay.height as f32 - 1.0),
+        map(overlay.width as f32 - 1.0, overlay.height as f32 - 1.0),
+    ];
+    let min_x = corners.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32;
+    let min_y = corners.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32;
+    let max_x = corners.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32;
+    let max_y = corners.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32;
+
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            if x < 0 || y < 0 || x >= frame.width as i32 || y >= frame.height as i32 {
                 continue;
             }
-            let dx = x0 + x;
-            let dy = y0 + y;
-            if dx < 0 || dy < 0 || dx >= frame.width as i32 || dy >= frame.height as i32 {
+            let dx = x as f32 + 0.5 - face_left.0;
+            let dy = y as f32 + 0.5 - face_left.1;
+            let src_x = (cos * dx + sin * dy) / scale + overlay.left_eye.0;
+            let src_y = (-sin * dx + cos * dy) / scale + overlay.left_eye.1;
+            let sample = sample_rgba(overlay, src_x, src_y);
+            let alpha = sample[3];
+            if alpha < 1.0 {
                 continue;
             }
-            let src = [
-                overlay.rgba[i] as u16,
-                overlay.rgba[i + 1] as u16,
-                overlay.rgba[i + 2] as u16,
-            ];
-            if alpha >= 250 {
-                frame.set_pixel(dx as usize, dy as usize, [src[0] as u8, src[1] as u8, src[2] as u8]);
+            if alpha >= 250.0 {
+                frame.set_pixel(
+                    x as usize,
+                    y as usize,
+                    [sample[0] as u8, sample[1] as u8, sample[2] as u8],
+                );
                 continue;
             }
-            let dst = frame.pixel(dx as usize, dy as usize);
-            let inv = 255 - alpha;
-            let blended = [
-                ((src[0] * alpha + dst[0] as u16 * inv) / 255) as u8,
-                ((src[1] * alpha + dst[1] as u16 * inv) / 255) as u8,
-                ((src[2] * alpha + dst[2] as u16 * inv) / 255) as u8,
-            ];
-            frame.set_pixel(dx as usize, dy as usize, blended);
+            let dst = frame.pixel(x as usize, y as usize);
+            let inv = 255.0 - alpha;
+            frame.set_pixel(
+                x as usize,
+                y as usize,
+                [
+                    ((sample[0] * alpha + dst[0] as f32 * inv) / 255.0) as u8,
+                    ((sample[1] * alpha + dst[1] as f32 * inv) / 255.0) as u8,
+                    ((sample[2] * alpha + dst[2] as f32 * inv) / 255.0) as u8,
+                ],
+            );
         }
     }
+}
+
+struct EyeHole {
+    center: (f32, f32),
+    pixels: Vec<(usize, usize)>,
+}
+
+fn find_eye_holes(overlay: &Overlay) -> (EyeHole, EyeHole) {
+    let w = overlay.width;
+    let h = overlay.height;
+    let mut visited = vec![false; w * h];
+    let mut components: Vec<EyeHole> = Vec::new();
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if visited[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            if !is_eye_white(overlay, x, y) {
+                continue;
+            }
+            let mut stack = vec![(x, y)];
+            let mut pixels = Vec::new();
+            let mut sum_x = 0.0f32;
+            let mut sum_y = 0.0f32;
+            while let Some((cx, cy)) = stack.pop() {
+                pixels.push((cx, cy));
+                sum_x += cx as f32;
+                sum_y += cy as f32;
+                for (nx, ny) in [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ] {
+                    if nx >= w || ny >= h {
+                        continue;
+                    }
+                    let nidx = ny * w + nx;
+                    if visited[nidx] {
+                        continue;
+                    }
+                    visited[nidx] = true;
+                    if is_eye_white(overlay, nx, ny) {
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+            if pixels.len() < 80 {
+                continue;
+            }
+            let n = pixels.len() as f32;
+            components.push(EyeHole {
+                center: (sum_x / n, sum_y / n),
+                pixels,
+            });
+        }
+    }
+
+    components.sort_by(|a, b| b.pixels.len().cmp(&a.pixels.len()));
+    if components.len() >= 3 {
+        // Le plus grand composant blanc est en général le contour du masque.
+        components.remove(0);
+    }
+    if components.len() >= 2 {
+        components.sort_by(|a, b| a.center.0.total_cmp(&b.center.0));
+        let right = components.pop().unwrap();
+        let left = components.pop().unwrap();
+        return (left, right);
+    }
+
+    let left = EyeHole {
+        center: (overlay.width as f32 * 0.257, overlay.height as f32 * 0.553),
+        pixels: Vec::new(),
+    };
+    let right = EyeHole {
+        center: (overlay.width as f32 * 0.744, overlay.height as f32 * 0.553),
+        pixels: Vec::new(),
+    };
+    (left, right)
+}
+
+fn is_eye_white(overlay: &Overlay, x: usize, y: usize) -> bool {
+    let i = (y * overlay.width + x) * 4;
+    overlay.rgba[i + 3] > 200
+        && overlay.rgba[i] > 220
+        && overlay.rgba[i + 1] > 220
+        && overlay.rgba[i + 2] > 220
+}
+
+fn punch_component(overlay: &mut Overlay, pixels: &[(usize, usize)]) {
+    for &(x, y) in pixels {
+        let i = (y * overlay.width + x) * 4;
+        overlay.rgba[i + 3] = 0;
+    }
+    // Enlève le liseré clair autour des trous pour laisser voir les yeux.
+    let w = overlay.width;
+    let h = overlay.height;
+    for &(x, y) in pixels {
+        for ny in y.saturating_sub(2)..=(y + 2).min(h - 1) {
+            for nx in x.saturating_sub(2)..=(x + 2).min(w - 1) {
+                let i = (ny * w + nx) * 4;
+                if overlay.rgba[i] > 180 && overlay.rgba[i + 1] > 180 && overlay.rgba[i + 2] > 180 {
+                    overlay.rgba[i + 3] = 0;
+                }
+            }
+        }
+    }
+}
+
+fn sample_rgba(overlay: &Overlay, x: f32, y: f32) -> [f32; 4] {
+    if x < 0.0 || y < 0.0 || x > (overlay.width - 1) as f32 || y > (overlay.height - 1) as f32 {
+        return [0.0; 4];
+    }
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(overlay.width - 1);
+    let y1 = (y0 + 1).min(overlay.height - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let p00 = overlay_pixel(overlay, x0, y0);
+    let p10 = overlay_pixel(overlay, x1, y0);
+    let p01 = overlay_pixel(overlay, x0, y1);
+    let p11 = overlay_pixel(overlay, x1, y1);
+    let mut out = [0.0; 4];
+    for c in 0..4 {
+        let top = p00[c] as f32 * (1.0 - fx) + p10[c] as f32 * fx;
+        let bot = p01[c] as f32 * (1.0 - fx) + p11[c] as f32 * fx;
+        out[c] = top * (1.0 - fy) + bot * fy;
+    }
+    out
+}
+
+fn overlay_pixel(overlay: &Overlay, x: usize, y: usize) -> [u8; 4] {
+    let i = (y * overlay.width + x) * 4;
+    [
+        overlay.rgba[i],
+        overlay.rgba[i + 1],
+        overlay.rgba[i + 2],
+        overlay.rgba[i + 3],
+    ]
 }
 
 pub fn to_minifb(frame: &Frame) -> Vec<u32> {
@@ -328,19 +534,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlay_draws_opaque_pixels() {
+    fn mask_sticks_to_face_eyes() {
         let overlay = Overlay {
-            width: 2,
-            height: 2,
-            rgba: vec![255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255],
+            width: 4,
+            height: 4,
+            rgba: vec![255, 0, 0, 255].repeat(16),
+            left_eye: (1.0, 2.0),
+            right_eye: (3.0, 2.0),
+        };
+        let face = Face {
+            x: 80.0,
+            y: 60.0,
+            w: 80.0,
+            h: 90.0,
+            right_eye: (100.0, 100.0),
+            left_eye: (140.0, 100.0),
+            nose: (120.0, 120.0),
+            mouth_right: (108.0, 136.0),
+            mouth_left: (132.0, 136.0),
+            score: 1.0,
         };
         let mut frame = Frame::blank(320, 240);
-        draw_overlay(&mut frame, &overlay);
+        draw_mask_on_face(&mut frame, &overlay, &face);
         let reds = frame
             .rgb
             .chunks_exact(3)
             .filter(|px| px[0] > 200 && px[1] < 20 && px[2] < 20)
             .count();
         assert!(reds > 20);
+        let px = frame.pixel(120, 100);
+        assert!(px[0] > 200 && px[1] < 20 && px[2] < 20);
+    }
+
+    #[test]
+    fn spider_mask_eyes_become_transparent() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/overlays/spider.png");
+        let img = image::open(&path).expect("spider.png").to_rgba8();
+        let mut overlay = Overlay {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            rgba: img.into_raw(),
+            left_eye: (0.0, 0.0),
+            right_eye: (0.0, 0.0),
+        };
+        prepare_face_mask(&mut overlay);
+        assert!(overlay.left_eye.0 < overlay.right_eye.0);
+        let left = overlay_pixel(
+            &overlay,
+            overlay.left_eye.0.round() as usize,
+            overlay.left_eye.1.round() as usize,
+        );
+        let right = overlay_pixel(
+            &overlay,
+            overlay.right_eye.0.round() as usize,
+            overlay.right_eye.1.round() as usize,
+        );
+        assert_eq!(left[3], 0);
+        assert_eq!(right[3], 0);
     }
 }

@@ -13,6 +13,7 @@ ASSET_DIR="${HOME}/.local/share/hand-tracking"
 mkdir -p "$BIN_DIR" "$SHARE_DIR" "$ASSET_DIR"
 install -m 644 "$ROOT/models/palm_detection_mediapipe_2023feb.onnx" "$SHARE_DIR/"
 install -m 644 "$ROOT/models/handpose_estimation_mediapipe_2023feb.onnx" "$SHARE_DIR/"
+install -m 644 "$ROOT/models/face_detection_yunet_2026may.onnx" "$SHARE_DIR/"
 install -m 644 "$ROOT/assets/overlays/spider.png" "$ASSET_DIR/spider.png"
 
 ICON_ROOT="${HOME}/.local/share/icons/hicolor"

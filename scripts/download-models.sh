@@ -33,4 +33,9 @@ download \
   "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx" \
   "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c"
 
+download \
+  "face_detection_yunet_2026may.onnx" \
+  "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2026may.onnx" \
+  "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0"
+
 echo "Modèles prêts dans $MODELS"

@@ -1,6 +1,7 @@
 mod anchors;
 mod camera;
 mod draw;
+mod face;
 mod frame;
 mod geom;
 mod gesture;
@@ -13,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::camera::Camera;
-use crate::draw::{Overlay, draw_hands, draw_hud, draw_overlay, to_minifb};
+use crate::draw::{Overlay, draw_hands, draw_hud, draw_mask_on_face, prepare_face_mask, to_minifb};
+use crate::face::{Face, FaceDetector, FaceTracker};
 use crate::frame::Frame;
 use crate::hands::{Hand, HandLandmarker};
 use crate::palm::PalmDetector;
@@ -25,6 +27,7 @@ use minifb::{Key, Window, WindowOptions};
 
 const PALM_MODEL: &str = "palm_detection_mediapipe_2023feb.onnx";
 const HAND_MODEL: &str = "handpose_estimation_mediapipe_2023feb.onnx";
+const FACE_MODEL: &str = "face_detection_yunet_2026may.onnx";
 const SPIDER_OVERLAY: &str = "spider.png";
 
 #[derive(Parser, Debug)]
@@ -75,12 +78,15 @@ fn main() -> Result<()> {
 
     let palm = PalmDetector::load(&env, &models.join(PALM_MODEL))?;
     let hands = HandLandmarker::load(&env, &models.join(HAND_MODEL))?;
+    let face = FaceDetector::load(&env, &models.join(FACE_MODEL))?;
     let mut tracker = Tracker::new(palm, hands, args.max_hands);
+    let mut faces = FaceTracker::new(face);
     let overlay = load_spider_overlay();
 
     if let Some(path) = args.image.as_ref() {
         return run_image(
             &mut tracker,
+            &mut faces,
             path,
             args.output.as_deref(),
             !args.no_mirror,
@@ -90,6 +96,7 @@ fn main() -> Result<()> {
     if args.headless {
         return run_headless(
             &mut tracker,
+            &mut faces,
             args.camera,
             !args.no_mirror,
             args.frames,
@@ -97,11 +104,19 @@ fn main() -> Result<()> {
             overlay.as_ref(),
         );
     }
-    run_camera(&mut tracker, args.camera, !args.no_mirror, overlay.as_ref())
+    run_camera(
+        &mut tracker,
+        &mut faces,
+        args.camera,
+        !args.no_mirror,
+        overlay.as_ref(),
+    )
 }
 
 fn models_present(dir: &Path) -> bool {
-    dir.join(PALM_MODEL).is_file() && dir.join(HAND_MODEL).is_file()
+    dir.join(PALM_MODEL).is_file()
+        && dir.join(HAND_MODEL).is_file()
+        && dir.join(FACE_MODEL).is_file()
 }
 
 fn resolve_models(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -147,6 +162,7 @@ fn ensure_models(dir: &Path) -> Result<()> {
 
 fn run_image(
     tracker: &mut Tracker,
+    faces: &mut FaceTracker,
     path: &Path,
     output: Option<&Path>,
     mirror: bool,
@@ -158,8 +174,10 @@ fn run_image(
     }
     let t0 = Instant::now();
     let hands = tracker.process(&frame)?;
+    let face = faces.update(&frame)?;
     let elapsed = t0.elapsed();
     let count = visible_count(&hands);
+    maybe_draw_spider(&mut frame, &hands, face.as_ref(), overlay);
     draw_hands(&mut frame, &hands);
     draw_hud(
         &mut frame,
@@ -167,8 +185,9 @@ fn run_image(
         hands.len(),
         false,
         count,
+        face.is_some(),
+        crate::gesture::any_spider(&hands),
     );
-    maybe_draw_spider(&mut frame, &hands, overlay);
 
     println!(
         "{} main(s) détectée(s) en {:.1} ms",
@@ -201,6 +220,7 @@ fn run_image(
 
 fn run_headless(
     tracker: &mut Tracker,
+    faces: &mut FaceTracker,
     index: usize,
     mirror: bool,
     frames: usize,
@@ -217,23 +237,33 @@ fn run_headless(
             frame.mirror_horizontal();
         }
         let hands = tracker.process(&frame)?;
+        let face = faces.update(&frame)?;
         detected += hands.len();
         let count = visible_count(&hands);
         let dt = last.elapsed().as_secs_f32().max(1e-3);
         last = Instant::now();
         println!(
-            "frame {:>3}  {:.1} fps  mains={}  nombre={}  luma={:.1}",
+            "frame {:>3}  {:.1} fps  mains={}  visage={}  nombre={}  luma={:.1}",
             i + 1,
             1.0 / dt,
             hands.len(),
+            if face.is_some() { "oui" } else { "non" },
             count.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
             frame.mean_luma()
         );
         if i + 1 == frames.max(1) {
             let dark = frame.mean_luma() < 20.0;
+            maybe_draw_spider(&mut frame, &hands, face.as_ref(), overlay);
             draw_hands(&mut frame, &hands);
-            draw_hud(&mut frame, 1.0 / dt, hands.len(), dark, count);
-            maybe_draw_spider(&mut frame, &hands, overlay);
+            draw_hud(
+                &mut frame,
+                1.0 / dt,
+                hands.len(),
+                dark,
+                count,
+                face.is_some(),
+                crate::gesture::any_spider(&hands),
+            );
         }
     }
     if let Some(path) = output {
@@ -246,6 +276,7 @@ fn run_headless(
 
 fn run_camera(
     tracker: &mut Tracker,
+    faces: &mut FaceTracker,
     index: usize,
     mut mirror: bool,
     overlay: Option<&Overlay>,
@@ -263,7 +294,9 @@ fn run_camera(
         },
     )
     .context("ouverture de la fenêtre")?;
-    window.set_title("Compte tes doigts  —  geste spider pour l'image  —  Q pour quitter, M pour le miroir");
+    window.set_title(
+        "Compte tes doigts  —  geste spider pour le masque  —  Q pour quitter, M pour le miroir",
+    );
     window.set_target_fps(30);
 
     let mut last = Instant::now();
@@ -279,6 +312,7 @@ fn run_camera(
             frame.mirror_horizontal();
         }
         let hands = tracker.process(&frame)?;
+        let face = faces.update(&frame)?;
         let now = Instant::now();
         let dt = now.duration_since(last).as_secs_f32().max(1e-3);
         last = now;
@@ -286,18 +320,26 @@ fn run_camera(
 
         let dark = frame.mean_luma() < 20.0;
         let count = smooth_count(&mut recent, visible_count(&hands));
-        draw_hands(&mut frame, &hands);
-        draw_hud(&mut frame, fps, hands.len(), dark, count);
         if crate::gesture::any_spider(&hands) {
             spider_hold = 8;
         } else {
             spider_hold = spider_hold.saturating_sub(1);
         }
         if spider_hold > 0 {
-            if let Some(overlay) = overlay {
-                draw_overlay(&mut frame, overlay);
+            if let (Some(overlay), Some(face)) = (overlay, face.as_ref()) {
+                draw_mask_on_face(&mut frame, overlay, face);
             }
         }
+        draw_hands(&mut frame, &hands);
+        draw_hud(
+            &mut frame,
+            fps,
+            hands.len(),
+            dark,
+            count,
+            face.is_some(),
+            spider_hold > 0,
+        );
         let buf = to_minifb(&frame);
         window
             .update_with_buffer(&buf, frame.width, frame.height)
@@ -306,10 +348,15 @@ fn run_camera(
     Ok(())
 }
 
-fn maybe_draw_spider(frame: &mut Frame, hands: &[Hand], overlay: Option<&Overlay>) {
+fn maybe_draw_spider(
+    frame: &mut Frame,
+    hands: &[Hand],
+    face: Option<&Face>,
+    overlay: Option<&Overlay>,
+) {
     if crate::gesture::any_spider(hands) {
-        if let Some(overlay) = overlay {
-            draw_overlay(frame, overlay);
+        if let (Some(overlay), Some(face)) = (overlay, face) {
+            draw_mask_on_face(frame, overlay, face);
         }
     }
 }
@@ -362,11 +409,15 @@ fn load_overlay(path: &Path) -> Result<Overlay> {
     let img = image::open(path)
         .with_context(|| format!("lecture de {}", path.display()))?
         .to_rgba8();
-    Ok(Overlay {
+    let mut overlay = Overlay {
         width: img.width() as usize,
         height: img.height() as usize,
         rgba: img.into_raw(),
-    })
+        left_eye: (0.0, 0.0),
+        right_eye: (0.0, 0.0),
+    };
+    prepare_face_mask(&mut overlay);
+    Ok(overlay)
 }
 
 fn visible_count(hands: &[Hand]) -> Option<u8> {

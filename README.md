@@ -34,7 +34,7 @@ hand --headless --frames 30 --output output.png
 
 Place la main devant la caméra et lève des doigts. Le grand chiffre en bas indique le nombre que tu montres. Avec deux mains, les doigts s'additionnent. La fenêtre s'ouvre en miroir, comme un selfie.
 
-Fais le geste Spider-Man (index et auriculaire levés, majeur et annulaire pliés) : une image apparaît à droite de la fenêtre.
+Fais le geste Spider-Man (index et auriculaire levés, majeur et annulaire pliés) : le masque se colle sur ton visage et suit ta tête.
 
 | Touche | Action |
 | --- | --- |
@@ -63,9 +63,10 @@ hand --image photo.jpg --output output.png
 3. Un second modèle place 21 points sur la main.
 4. Tant que la main reste visible, le programme suit ces points d'une image à l'autre.
 5. Chaque doigt levé est compté, puis le total s'affiche à l'écran.
-6. Si une main fait le geste Spider-Man, l'image correspondante s'affiche.
+6. Un modèle YuNet trouve le visage et les yeux.
+7. Si une main fait le geste Spider-Man, le masque se cale sur les yeux et suit la tête.
 
-Les modèles viennent d'OpenCV Zoo (conversion ONNX des modèles Google MediaPipe, licence Apache 2.0).
+Les modèles de mains viennent d'OpenCV Zoo (conversion ONNX des modèles Google MediaPipe, licence Apache 2.0). YuNet vient aussi d'OpenCV Zoo (licence MIT).
 
 ## Si l'image est noire
 
