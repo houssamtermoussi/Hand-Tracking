@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "Suivi des mains en temps réel avec la webcam, en Rust"
 license = "MIT"
+autobins = false
+
+[[bin]]
+name = "hand"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"

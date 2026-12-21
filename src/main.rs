@@ -22,8 +22,11 @@ use clap::Parser;
 use image::{ImageBuffer, Rgb};
 use minifb::{Key, Window, WindowOptions};
 
+const PALM_MODEL: &str = "palm_detection_mediapipe_2023feb.onnx";
+const HAND_MODEL: &str = "handpose_estimation_mediapipe_2023feb.onnx";
+
 #[derive(Parser, Debug)]
-#[command(about = "Suit les mains devant la webcam et dessine le squelette")]
+#[command(name = "hand", about = "Suit les mains devant la webcam et dessine le squelette")]
 struct Args {
     /// Index de la webcam (/dev/videoN)
     #[arg(long, default_value_t = 0)]
@@ -34,8 +37,8 @@ struct Args {
     image: Option<PathBuf>,
 
     /// Dossier contenant les modèles ONNX
-    #[arg(long, default_value = "models")]
-    models: PathBuf,
+    #[arg(long)]
+    models: Option<PathBuf>,
 
     /// Nombre maximum de mains
     #[arg(long, default_value_t = 2)]
@@ -60,23 +63,16 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    ensure_models(&args.models)?;
+    let models = resolve_models(args.models.as_deref())?;
+    ensure_models(&models)?;
 
     let env = ort::init()
         .with_name("hand-tracking")
         .build()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    let palm = PalmDetector::load(
-        &env,
-        &args.models.join("palm_detection_mediapipe_2023feb.onnx"),
-    )?;
-    let hands = HandLandmarker::load(
-        &env,
-        &args
-            .models
-            .join("handpose_estimation_mediapipe_2023feb.onnx"),
-    )?;
+    let palm = PalmDetector::load(&env, &models.join(PALM_MODEL))?;
+    let hands = HandLandmarker::load(&env, &models.join(HAND_MODEL))?;
     let mut tracker = Tracker::new(palm, hands, args.max_hands);
 
     if let Some(path) = args.image.as_ref() {
@@ -94,14 +90,47 @@ fn main() -> Result<()> {
     run_camera(&mut tracker, args.camera, !args.no_mirror)
 }
 
+fn models_present(dir: &Path) -> bool {
+    dir.join(PALM_MODEL).is_file() && dir.join(HAND_MODEL).is_file()
+}
+
+fn resolve_models(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = explicit {
+        return Ok(dir.to_path_buf());
+    }
+
+    let mut candidates = vec![PathBuf::from("models")];
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("models"));
+            if let Some(prefix) = dir.parent() {
+                candidates.push(prefix.join("share/hand-tracking/models"));
+            }
+        }
+    }
+
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".local/share/hand-tracking/models"));
+    }
+
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("models"));
+
+    for dir in candidates {
+        if models_present(&dir) {
+            return Ok(dir);
+        }
+    }
+
+    bail!("modèles introuvables.\nLance d'abord: ./scripts/install.sh");
+}
+
 fn ensure_models(dir: &Path) -> Result<()> {
-    let palm = dir.join("palm_detection_mediapipe_2023feb.onnx");
-    let hand = dir.join("handpose_estimation_mediapipe_2023feb.onnx");
-    if palm.exists() && hand.exists() {
+    if models_present(dir) {
         return Ok(());
     }
     bail!(
-        "modèles introuvables dans {}.\nLance d'abord: ./scripts/download-models.sh",
+        "modèles introuvables dans {}.\nLance d'abord: ./scripts/install.sh",
         dir.display()
     );
 }
