@@ -226,7 +226,7 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
     let mut camera = Camera::open(index, 640, 480)?;
     let mut frame = camera.next_frame()?;
     let mut window = Window::new(
-        "Suivi des mains  —  Q pour quitter, M pour le miroir",
+        "hand-tracking",
         frame.width,
         frame.height,
         WindowOptions {
@@ -236,6 +236,7 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
         },
     )
     .context("ouverture de la fenêtre")?;
+    window.set_title("Suivi des mains  —  Q pour quitter, M pour le miroir");
     window.set_target_fps(30);
 
     let mut last = Instant::now();

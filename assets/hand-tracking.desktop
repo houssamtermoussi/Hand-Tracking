@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Suivi des mains
+Name[en]=Hand Tracking
+Comment=Suit les mains devant la webcam et dessine le squelette
+Comment[en]=Tracks hands from the webcam and draws the skeleton
+Exec=hand
+Icon=hand-tracking
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=hand;mains;webcam;tracking;suivi;
+StartupNotify=true
+StartupWMClass=hand-tracking

@@ -1,5 +1,7 @@
 # Suivi des mains en Rust
 
+![Icône de l'application](assets/icons/hand-tracking.png)
+
 Programme qui lit la webcam, détecte jusqu'à deux mains et dessine les 21 articulations de chaque main en temps réel.
 
 ## Prérequis
@@ -21,6 +23,8 @@ Ensuite, depuis n'importe quel terminal :
 ```bash
 hand
 ```
+
+L'application apparaît aussi dans le menu sous le nom **Suivi des mains**.
 
 Sans fenêtre :
 
