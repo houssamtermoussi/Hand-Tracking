@@ -2,7 +2,7 @@
 
 ![Icône de l'application](assets/icons/hand-tracking.png)
 
-Programme qui lit la webcam, détecte jusqu'à deux mains et dessine les 21 articulations de chaque main en temps réel.
+Programme qui lit la webcam, détecte jusqu'à deux mains, dessine les 21 articulations et affiche le nombre de doigts levés.
 
 ## Prérequis
 
@@ -32,7 +32,7 @@ Sans fenêtre :
 hand --headless --frames 30 --output output.png
 ```
 
-Place la main devant la caméra. La fenêtre s'ouvre en miroir, comme un selfie.
+Place la main devant la caméra et lève des doigts. Le grand chiffre en bas indique le nombre que tu montres. Avec deux mains, les doigts s'additionnent. La fenêtre s'ouvre en miroir, comme un selfie.
 
 | Touche | Action |
 | --- | --- |
@@ -60,6 +60,7 @@ hand --image photo.jpg --output output.png
 2. Un modèle MediaPipe trouve la paume.
 3. Un second modèle place 21 points sur la main.
 4. Tant que la main reste visible, le programme suit ces points d'une image à l'autre.
+5. Chaque doigt levé est compté, puis le total s'affiche à l'écran.
 
 Les modèles viennent d'OpenCV Zoo (conversion ONNX des modèles Google MediaPipe, licence Apache 2.0).
 

@@ -1,5 +1,5 @@
 use crate::frame::Frame;
-use crate::gesture::classify;
+use crate::gesture::{classify, count_fingers};
 use crate::hands::Hand;
 
 const CONNECTIONS: [(usize, usize); 21] = [
@@ -70,24 +70,24 @@ fn draw_hand(frame: &mut Frame, hand: &Hand) {
     }
 
     let label = format!(
-        "{}  {}  {:.0}%",
+        "{}  {}  {}",
         if hand.is_right() { "droite" } else { "gauche" },
-        classify(hand),
-        hand.score * 100.0
+        count_fingers(hand),
+        classify(hand)
     );
     let x = hand.bbox[0].max(4.0) as i32;
     let y = (hand.bbox[1] - 14.0).max(4.0) as i32;
     text(frame, x, y, &label, [255, 255, 255]);
 }
 
-pub fn draw_hud(frame: &mut Frame, fps: f32, hands: usize, dark: bool) {
+pub fn draw_hud(frame: &mut Frame, fps: f32, hands: usize, dark: bool, count: Option<u8>) {
     fill_rect(frame, 0, 0, frame.width as i32, 28, [12, 14, 18]);
-    let status = if hands == 0 {
-        "montre ta main a la camera"
-    } else if hands == 1 {
-        "1 main suivie"
-    } else {
-        "2 mains suivies"
+    let status = match (hands, count) {
+        (0, _) => "montre tes doigts a la camera".to_string(),
+        (1, Some(n)) => format!("1 main   nombre {n}"),
+        (n, Some(c)) => format!("{n} mains   nombre {c}"),
+        (1, None) => "1 main suivie".to_string(),
+        (n, None) => format!("{n} mains suivies"),
     };
     text(
         frame,
@@ -96,6 +96,9 @@ pub fn draw_hud(frame: &mut Frame, fps: f32, hands: usize, dark: bool) {
         &format!("suivi des mains   {fps:4.1} fps   {status}"),
         [230, 236, 240],
     );
+    if let Some(n) = count {
+        draw_count(frame, n);
+    }
     if dark {
         text(
             frame,
@@ -104,6 +107,26 @@ pub fn draw_hud(frame: &mut Frame, fps: f32, hands: usize, dark: bool) {
             "image trop sombre: ouvre le cache de la webcam",
             [255, 196, 72],
         );
+    }
+}
+
+pub fn draw_count(frame: &mut Frame, count: u8) {
+    let label = count.to_string();
+    let scale = 12;
+    let glyph_w = 5 * scale;
+    let glyph_h = 7 * scale;
+    let gap = scale;
+    let text_w = label.len() as i32 * glyph_w + (label.len() as i32 - 1).max(0) * gap;
+    let pad = 14;
+    let box_w = text_w + pad * 2;
+    let box_h = glyph_h + pad * 2;
+    let x = ((frame.width as i32 - box_w) / 2).max(4);
+    let y = (frame.height as i32 - box_h - 16).max(32);
+    fill_rect(frame, x, y, box_w, box_h, [12, 14, 18]);
+    let mut cx = x + pad;
+    for ch in label.chars() {
+        draw_char_scaled(frame, cx, y + pad, ch, scale, [255, 220, 80]);
+        cx += glyph_w + gap;
     }
 }
 
@@ -180,11 +203,24 @@ fn text(frame: &mut Frame, x: i32, y: i32, text: &str, color: [u8; 3]) {
 }
 
 fn draw_char(frame: &mut Frame, x: i32, y: i32, ch: char, color: [u8; 3]) {
+    draw_char_scaled(frame, x, y, ch, 1, color);
+}
+
+fn draw_char_scaled(frame: &mut Frame, x: i32, y: i32, ch: char, scale: i32, color: [u8; 3]) {
     let glyph = glyph(ch);
     for (row, bits) in glyph.iter().enumerate() {
         for col in 0..5 {
             if bits & (1 << (4 - col)) != 0 {
-                plot(frame, x + col, y + row as i32, color);
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        plot(
+                            frame,
+                            x + col * scale + dx,
+                            y + row as i32 * scale + dy,
+                            color,
+                        );
+                    }
+                }
             }
         }
     }

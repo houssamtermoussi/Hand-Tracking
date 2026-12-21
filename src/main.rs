@@ -8,13 +8,14 @@ mod hands;
 mod palm;
 mod tracker;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::camera::Camera;
 use crate::draw::{draw_hands, draw_hud, to_minifb};
 use crate::frame::Frame;
-use crate::hands::HandLandmarker;
+use crate::hands::{Hand, HandLandmarker};
 use crate::palm::PalmDetector;
 use crate::tracker::Tracker;
 use anyhow::{Context, Result, bail};
@@ -148,12 +149,14 @@ fn run_image(
     let t0 = Instant::now();
     let hands = tracker.process(&frame)?;
     let elapsed = t0.elapsed();
+    let count = visible_count(&hands);
     draw_hands(&mut frame, &hands);
     draw_hud(
         &mut frame,
         1.0 / elapsed.as_secs_f32().max(1e-3),
         hands.len(),
         false,
+        count,
     );
 
     println!(
@@ -161,12 +164,16 @@ fn run_image(
         hands.len(),
         elapsed.as_secs_f32() * 1000.0
     );
+    if let Some(n) = count {
+        println!("nombre: {n}");
+    }
     for (i, hand) in hands.iter().enumerate() {
         println!(
-            "  main {}: {}  score={:.2}  geste={}  index=({:.0},{:.0})",
+            "  main {}: {}  score={:.2}  doigts={}  geste={}  index=({:.0},{:.0})",
             i + 1,
             if hand.is_right() { "droite" } else { "gauche" },
             hand.score,
+            crate::gesture::count_fingers(hand),
             crate::gesture::classify(hand),
             hand.landmarks[8].0,
             hand.landmarks[8].1
@@ -199,19 +206,21 @@ fn run_headless(
         }
         let hands = tracker.process(&frame)?;
         detected += hands.len();
+        let count = visible_count(&hands);
         let dt = last.elapsed().as_secs_f32().max(1e-3);
         last = Instant::now();
         println!(
-            "frame {:>3}  {:.1} fps  mains={}  luma={:.1}",
+            "frame {:>3}  {:.1} fps  mains={}  nombre={}  luma={:.1}",
             i + 1,
             1.0 / dt,
             hands.len(),
+            count.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
             frame.mean_luma()
         );
         if i + 1 == frames.max(1) {
             let dark = frame.mean_luma() < 20.0;
             draw_hands(&mut frame, &hands);
-            draw_hud(&mut frame, 1.0 / dt, hands.len(), dark);
+            draw_hud(&mut frame, 1.0 / dt, hands.len(), dark, count);
         }
     }
     if let Some(path) = output {
@@ -236,11 +245,12 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
         },
     )
     .context("ouverture de la fenêtre")?;
-    window.set_title("Suivi des mains  —  Q pour quitter, M pour le miroir");
+    window.set_title("Compte tes doigts  —  Q pour quitter, M pour le miroir");
     window.set_target_fps(30);
 
     let mut last = Instant::now();
     let mut fps = 0.0f32;
+    let mut recent = VecDeque::new();
     while window.is_open() && !window.is_key_down(Key::Q) && !window.is_key_down(Key::Escape) {
         if window.is_key_pressed(Key::M, minifb::KeyRepeat::No) {
             mirror = !mirror;
@@ -256,14 +266,47 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
         fps = fps * 0.85 + (1.0 / dt) * 0.15;
 
         let dark = frame.mean_luma() < 20.0;
+        let count = smooth_count(&mut recent, visible_count(&hands));
         draw_hands(&mut frame, &hands);
-        draw_hud(&mut frame, fps, hands.len(), dark);
+        draw_hud(&mut frame, fps, hands.len(), dark, count);
         let buf = to_minifb(&frame);
         window
             .update_with_buffer(&buf, frame.width, frame.height)
             .context("affichage de la fenêtre")?;
     }
     Ok(())
+}
+
+fn visible_count(hands: &[Hand]) -> Option<u8> {
+    if hands.is_empty() {
+        None
+    } else {
+        Some(crate::gesture::count_all(hands))
+    }
+}
+
+fn smooth_count(recent: &mut VecDeque<u8>, count: Option<u8>) -> Option<u8> {
+    let Some(count) = count else {
+        recent.clear();
+        return None;
+    };
+    recent.push_back(count);
+    if recent.len() > 5 {
+        recent.pop_front();
+    }
+    let mut votes = [0u8; 11];
+    for value in recent.iter() {
+        votes[*value as usize] += 1;
+    }
+    let mut best = count;
+    let mut best_votes = 0u8;
+    for (value, n) in votes.iter().enumerate() {
+        if *n > best_votes {
+            best_votes = *n;
+            best = value as u8;
+        }
+    }
+    Some(best)
 }
 
 fn load_rgb(path: &Path) -> Result<Frame> {
