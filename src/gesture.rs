@@ -25,6 +25,9 @@ pub fn classify(hand: &Hand) -> &'static str {
     if thumb_open && pinky_open && !index_open && !middle_open && !ring_open {
         return "signe";
     }
+    if is_spider_fingers(&open) {
+        return "spider";
+    }
     if pinch(&pts) {
         return "pincement";
     }
@@ -45,6 +48,19 @@ pub fn count_fingers(hand: &Hand) -> u8 {
 /// Total des doigts levés sur toutes les mains visibles.
 pub fn count_all(hands: &[Hand]) -> u8 {
     hands.iter().map(count_fingers).sum()
+}
+
+/// Geste Spider-Man : index et auriculaire levés, majeur et annulaire pliés.
+pub fn is_spider(hand: &Hand) -> bool {
+    is_spider_fingers(&fingers_up(hand))
+}
+
+pub fn any_spider(hands: &[Hand]) -> bool {
+    hands.iter().any(is_spider)
+}
+
+fn is_spider_fingers(open: &[bool; 5]) -> bool {
+    open[1] && open[4] && !open[2] && !open[3]
 }
 
 pub fn fingers_up(hand: &Hand) -> [bool; 5] {
@@ -172,6 +188,21 @@ mod tests {
         pts
     }
 
+    fn spider_hand() -> [(f32, f32, f32); 21] {
+        let mut pts = fist();
+        pts[1] = (78.0, 182.0, 0.0);
+        pts[2] = (62.0, 164.0, 0.0);
+        pts[3] = (50.0, 148.0, 0.0);
+        pts[4] = (38.0, 132.0, 0.0);
+        pts[6] = (88.0, 118.0, 0.0);
+        pts[7] = (88.0, 94.0, 0.0);
+        pts[8] = (88.0, 70.0, 0.0);
+        pts[18] = (124.0, 130.0, 0.0);
+        pts[19] = (124.0, 110.0, 0.0);
+        pts[20] = (124.0, 90.0, 0.0);
+        pts
+    }
+
     #[test]
     fn counts_open_hand_as_five() {
         assert_eq!(count_fingers(&hand_from(open_hand())), 5);
@@ -191,5 +222,19 @@ mod tests {
     fn sums_two_hands() {
         let hands = [hand_from(two_fingers()), hand_from(open_hand())];
         assert_eq!(count_all(&hands), 7);
+    }
+
+    #[test]
+    fn detects_spider_gesture() {
+        let hand = hand_from(spider_hand());
+        assert!(is_spider(&hand));
+        assert_eq!(classify(&hand), "spider");
+    }
+
+    #[test]
+    fn open_hand_is_not_spider() {
+        assert!(!is_spider(&hand_from(open_hand())));
+        assert!(!is_spider(&hand_from(fist())));
+        assert!(!is_spider(&hand_from(two_fingers())));
     }
 }

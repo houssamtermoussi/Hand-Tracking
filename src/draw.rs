@@ -2,6 +2,12 @@ use crate::frame::Frame;
 use crate::gesture::{classify, count_fingers};
 use crate::hands::Hand;
 
+pub struct Overlay {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
 const CONNECTIONS: [(usize, usize); 21] = [
     (0, 1),
     (1, 2),
@@ -127,6 +133,50 @@ pub fn draw_count(frame: &mut Frame, count: u8) {
     for ch in label.chars() {
         draw_char_scaled(frame, cx, y + pad, ch, scale, [255, 220, 80]);
         cx += glyph_w + gap;
+    }
+}
+
+pub fn draw_overlay(frame: &mut Frame, overlay: &Overlay) {
+    if overlay.width == 0 || overlay.height == 0 {
+        return;
+    }
+    let dest_h = ((frame.height as i32) * 48 / 100).clamp(140, 260);
+    let dest_w = (dest_h * overlay.width as i32 / overlay.height as i32).max(1);
+    let x0 = (frame.width as i32 - dest_w - 14).max(4);
+    let y0 = ((frame.height as i32 - dest_h) / 2).max(36);
+
+    for y in 0..dest_h {
+        let src_y = (y as usize * overlay.height / dest_h as usize).min(overlay.height - 1);
+        for x in 0..dest_w {
+            let src_x = (x as usize * overlay.width / dest_w as usize).min(overlay.width - 1);
+            let i = (src_y * overlay.width + src_x) * 4;
+            let alpha = overlay.rgba[i + 3] as u16;
+            if alpha == 0 {
+                continue;
+            }
+            let dx = x0 + x;
+            let dy = y0 + y;
+            if dx < 0 || dy < 0 || dx >= frame.width as i32 || dy >= frame.height as i32 {
+                continue;
+            }
+            let src = [
+                overlay.rgba[i] as u16,
+                overlay.rgba[i + 1] as u16,
+                overlay.rgba[i + 2] as u16,
+            ];
+            if alpha >= 250 {
+                frame.set_pixel(dx as usize, dy as usize, [src[0] as u8, src[1] as u8, src[2] as u8]);
+                continue;
+            }
+            let dst = frame.pixel(dx as usize, dy as usize);
+            let inv = 255 - alpha;
+            let blended = [
+                ((src[0] * alpha + dst[0] as u16 * inv) / 255) as u8,
+                ((src[1] * alpha + dst[1] as u16 * inv) / 255) as u8,
+                ((src[2] * alpha + dst[2] as u16 * inv) / 255) as u8,
+            ];
+            frame.set_pixel(dx as usize, dy as usize, blended);
+        }
     }
 }
 
@@ -270,5 +320,27 @@ fn glyph(ch: char) -> [u8; 7] {
         '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         ' ' => [0x00; 7],
         _ => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_draws_opaque_pixels() {
+        let overlay = Overlay {
+            width: 2,
+            height: 2,
+            rgba: vec![255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255],
+        };
+        let mut frame = Frame::blank(320, 240);
+        draw_overlay(&mut frame, &overlay);
+        let reds = frame
+            .rgb
+            .chunks_exact(3)
+            .filter(|px| px[0] > 200 && px[1] < 20 && px[2] < 20)
+            .count();
+        assert!(reds > 20);
     }
 }

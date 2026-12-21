@@ -9,9 +9,11 @@ SHARE_DIR="${HOME}/.local/share/hand-tracking/models"
 
 cargo install --path "$ROOT" --root "${HOME}/.local" --force --locked --bin hand
 
-mkdir -p "$BIN_DIR" "$SHARE_DIR"
+ASSET_DIR="${HOME}/.local/share/hand-tracking"
+mkdir -p "$BIN_DIR" "$SHARE_DIR" "$ASSET_DIR"
 install -m 644 "$ROOT/models/palm_detection_mediapipe_2023feb.onnx" "$SHARE_DIR/"
 install -m 644 "$ROOT/models/handpose_estimation_mediapipe_2023feb.onnx" "$SHARE_DIR/"
+install -m 644 "$ROOT/assets/overlays/spider.png" "$ASSET_DIR/spider.png"
 
 ICON_ROOT="${HOME}/.local/share/icons/hicolor"
 for size in 16 24 32 48 64 128 256 512; do

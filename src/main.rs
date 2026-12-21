@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::camera::Camera;
-use crate::draw::{draw_hands, draw_hud, to_minifb};
+use crate::draw::{Overlay, draw_hands, draw_hud, draw_overlay, to_minifb};
 use crate::frame::Frame;
 use crate::hands::{Hand, HandLandmarker};
 use crate::palm::PalmDetector;
@@ -25,6 +25,7 @@ use minifb::{Key, Window, WindowOptions};
 
 const PALM_MODEL: &str = "palm_detection_mediapipe_2023feb.onnx";
 const HAND_MODEL: &str = "handpose_estimation_mediapipe_2023feb.onnx";
+const SPIDER_OVERLAY: &str = "spider.png";
 
 #[derive(Parser, Debug)]
 #[command(name = "hand", about = "Suit les mains devant la webcam et dessine le squelette")]
@@ -75,9 +76,16 @@ fn main() -> Result<()> {
     let palm = PalmDetector::load(&env, &models.join(PALM_MODEL))?;
     let hands = HandLandmarker::load(&env, &models.join(HAND_MODEL))?;
     let mut tracker = Tracker::new(palm, hands, args.max_hands);
+    let overlay = load_spider_overlay();
 
     if let Some(path) = args.image.as_ref() {
-        return run_image(&mut tracker, path, args.output.as_deref(), !args.no_mirror);
+        return run_image(
+            &mut tracker,
+            path,
+            args.output.as_deref(),
+            !args.no_mirror,
+            overlay.as_ref(),
+        );
     }
     if args.headless {
         return run_headless(
@@ -86,9 +94,10 @@ fn main() -> Result<()> {
             !args.no_mirror,
             args.frames,
             args.output.as_deref(),
+            overlay.as_ref(),
         );
     }
-    run_camera(&mut tracker, args.camera, !args.no_mirror)
+    run_camera(&mut tracker, args.camera, !args.no_mirror, overlay.as_ref())
 }
 
 fn models_present(dir: &Path) -> bool {
@@ -141,6 +150,7 @@ fn run_image(
     path: &Path,
     output: Option<&Path>,
     mirror: bool,
+    overlay: Option<&Overlay>,
 ) -> Result<()> {
     let mut frame = load_rgb(path)?;
     if mirror {
@@ -158,6 +168,7 @@ fn run_image(
         false,
         count,
     );
+    maybe_draw_spider(&mut frame, &hands, overlay);
 
     println!(
         "{} main(s) détectée(s) en {:.1} ms",
@@ -194,6 +205,7 @@ fn run_headless(
     mirror: bool,
     frames: usize,
     output: Option<&Path>,
+    overlay: Option<&Overlay>,
 ) -> Result<()> {
     let mut camera = Camera::open(index, 640, 480)?;
     let mut last = Instant::now();
@@ -221,6 +233,7 @@ fn run_headless(
             let dark = frame.mean_luma() < 20.0;
             draw_hands(&mut frame, &hands);
             draw_hud(&mut frame, 1.0 / dt, hands.len(), dark, count);
+            maybe_draw_spider(&mut frame, &hands, overlay);
         }
     }
     if let Some(path) = output {
@@ -231,7 +244,12 @@ fn run_headless(
     Ok(())
 }
 
-fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<()> {
+fn run_camera(
+    tracker: &mut Tracker,
+    index: usize,
+    mut mirror: bool,
+    overlay: Option<&Overlay>,
+) -> Result<()> {
     let mut camera = Camera::open(index, 640, 480)?;
     let mut frame = camera.next_frame()?;
     let mut window = Window::new(
@@ -245,12 +263,13 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
         },
     )
     .context("ouverture de la fenêtre")?;
-    window.set_title("Compte tes doigts  —  Q pour quitter, M pour le miroir");
+    window.set_title("Compte tes doigts  —  geste spider pour l'image  —  Q pour quitter, M pour le miroir");
     window.set_target_fps(30);
 
     let mut last = Instant::now();
     let mut fps = 0.0f32;
     let mut recent = VecDeque::new();
+    let mut spider_hold = 0u8;
     while window.is_open() && !window.is_key_down(Key::Q) && !window.is_key_down(Key::Escape) {
         if window.is_key_pressed(Key::M, minifb::KeyRepeat::No) {
             mirror = !mirror;
@@ -269,12 +288,85 @@ fn run_camera(tracker: &mut Tracker, index: usize, mut mirror: bool) -> Result<(
         let count = smooth_count(&mut recent, visible_count(&hands));
         draw_hands(&mut frame, &hands);
         draw_hud(&mut frame, fps, hands.len(), dark, count);
+        if crate::gesture::any_spider(&hands) {
+            spider_hold = 8;
+        } else {
+            spider_hold = spider_hold.saturating_sub(1);
+        }
+        if spider_hold > 0 {
+            if let Some(overlay) = overlay {
+                draw_overlay(&mut frame, overlay);
+            }
+        }
         let buf = to_minifb(&frame);
         window
             .update_with_buffer(&buf, frame.width, frame.height)
             .context("affichage de la fenêtre")?;
     }
     Ok(())
+}
+
+fn maybe_draw_spider(frame: &mut Frame, hands: &[Hand], overlay: Option<&Overlay>) {
+    if crate::gesture::any_spider(hands) {
+        if let Some(overlay) = overlay {
+            draw_overlay(frame, overlay);
+        }
+    }
+}
+
+fn load_spider_overlay() -> Option<Overlay> {
+    let path = resolve_spider_overlay()?;
+    match load_overlay(&path) {
+        Ok(overlay) => Some(overlay),
+        Err(err) => {
+            eprintln!("image spider introuvable ({}): {err}", path.display());
+            None
+        }
+    }
+}
+
+fn resolve_spider_overlay() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("assets/overlays").join(SPIDER_OVERLAY),
+        PathBuf::from(SPIDER_OVERLAY),
+    ];
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(SPIDER_OVERLAY));
+            candidates.push(dir.join("assets/overlays").join(SPIDER_OVERLAY));
+            if let Some(prefix) = dir.parent() {
+                candidates.push(prefix.join("share/hand-tracking").join(SPIDER_OVERLAY));
+            }
+        }
+    }
+
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".local/share/hand-tracking")
+                .join(SPIDER_OVERLAY),
+        );
+    }
+
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/overlays")
+            .join(SPIDER_OVERLAY),
+    );
+
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn load_overlay(path: &Path) -> Result<Overlay> {
+    let img = image::open(path)
+        .with_context(|| format!("lecture de {}", path.display()))?
+        .to_rgba8();
+    Ok(Overlay {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        rgba: img.into_raw(),
+    })
 }
 
 fn visible_count(hands: &[Hand]) -> Option<u8> {
